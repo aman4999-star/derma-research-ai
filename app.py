@@ -1,8 +1,6 @@
-import json
 import hashlib
 import pandas as pd
 import streamlit as st
-from openai import OpenAI
 
 
 # =====================================================
@@ -11,11 +9,7 @@ from openai import OpenAI
 
 APP_TITLE = "DERMA-RESEARCH AI"
 
-# KEEP FALSE UNTIL API BILLING IS ACTIVATED
-AI_BILLING_ENABLED = False
-
-# Current model name shown in OpenAI Python API reference
-OPENAI_MODEL = "gpt-6.2-sol"
+DECISIONS = ["Include", "Exclude", "Maybe"]
 
 
 # =====================================================
@@ -36,9 +30,6 @@ st.set_page_config(
 if "studies" not in st.session_state:
     st.session_state.studies = None
 
-if "ai_results" not in st.session_state:
-    st.session_state.ai_results = {}
-
 if "review_data" not in st.session_state:
     st.session_state.review_data = {}
 
@@ -55,14 +46,14 @@ st.subheader(
 
 st.markdown(
     """
-    A research decision-support tool designed to assist
-    systematic review abstract screening in dermatology.
+    A research decision-support prototype designed
+    for systematic review screening in dermatology.
     """
 )
 
 st.info(
-    "AI recommendations are preliminary. "
-    "All final screening decisions require human verification."
+    "This prototype supports human reviewers. "
+    "It does not make final eligibility decisions."
 )
 
 st.divider()
@@ -76,7 +67,8 @@ st.header("1. Upload Research Abstracts")
 
 uploaded_file = st.file_uploader(
     "Upload a CSV file containing research abstracts",
-    type=["csv"]
+    type=["csv"],
+    key="study_upload"
 )
 
 if uploaded_file is not None:
@@ -92,14 +84,15 @@ if uploaded_file is not None:
             required_columns = ["Title", "Abstract"]
 
             missing_columns = [
-                col for col in required_columns
-                if col not in df.columns
+                column
+                for column in required_columns
+                if column not in df.columns
             ]
 
             if missing_columns:
 
                 st.error(
-                    "Missing columns: "
+                    "Missing required columns: "
                     + ", ".join(missing_columns)
                 )
 
@@ -122,25 +115,38 @@ if uploaded_file is not None:
                         ]
                     )
 
-                df["Study_ID"] = df["Study_ID"].astype(str)
-
-                df["Decision"] = "Pending"
-                df["Reason"] = ""
-
-                st.session_state.studies = df
-
-                st.session_state.ai_results = {}
-
-                st.session_state.review_data = {}
-
-                st.success(
-                    f"{len(df)} studies loaded successfully!"
+                df["Study_ID"] = (
+                    df["Study_ID"].astype(str).str.strip()
                 )
+
+                if (df["Study_ID"] == "").any():
+
+                    st.error(
+                        "Some Study_ID values are empty. "
+                        "Please correct the CSV."
+                    )
+
+                elif df["Study_ID"].duplicated().any():
+
+                    st.error(
+                        "Duplicate Study_ID values detected. "
+                        "Please make every Study_ID unique."
+                    )
+
+                else:
+
+                    st.session_state.studies = df.copy()
+
+                    st.session_state.review_data = {}
+
+                    st.success(
+                        f"{len(df)} studies loaded successfully!"
+                    )
 
         except Exception as error:
 
             st.error(
-                f"Unable to process CSV: {error}"
+                f"Unable to read CSV: {error}"
             )
 
 
@@ -165,7 +171,7 @@ with col1:
             "3. Clinical studies\n"
             "4. Original research"
         ),
-        height=180
+        height=160
     )
 
 with col2:
@@ -179,61 +185,35 @@ with col2:
             "3. Review articles\n"
             "4. Conference abstracts"
         ),
-        height=180
+        height=160
     )
 
 
 # =====================================================
-# 3. API STATUS
+# 3. AI SCREENING STATUS
 # =====================================================
 
 st.divider()
 
 st.header("3. AI Screening Engine")
 
-api_ready = False
+st.warning(
+    "AI screening is currently locked. "
+    "OpenAI API billing has not been activated. "
+    "No paid API requests will be made."
+)
 
-try:
-
-    api_key = st.secrets.get("OPENAI_API_KEY")
-
-    if api_key:
-        api_ready = True
-
-except Exception:
-
-    api_ready = False
-
-
-if api_ready:
-
-    st.success("OpenAI API key detected.")
-
-else:
-
-    st.warning("OpenAI API key not detected.")
-
-
-if AI_BILLING_ENABLED:
-
-    st.warning(
-        "AI screening is enabled. Confirm API billing "
-        "and model access before making requests."
-    )
-
-else:
-
-    st.warning(
-        "AI SCREENING LOCKED. No paid API requests "
-        "can be made in this version."
-    )
+st.caption(
+    "The research validation module can be developed "
+    "without API credits."
+)
 
 
 # =====================================================
-# 4. DUPLICATE DETECTION
+# 4. DUPLICATE DETECTION FUNCTION
 # =====================================================
 
-def get_fingerprint(title, abstract):
+def create_fingerprint(title, abstract):
 
     text = (
         str(title).strip().lower()
@@ -247,97 +227,7 @@ def get_fingerprint(title, abstract):
 
 
 # =====================================================
-# 5. AI SCREENING FUNCTION
-# =====================================================
-
-def screen_abstract(
-    title,
-    abstract,
-    inclusion,
-    exclusion
-):
-
-    if not AI_BILLING_ENABLED:
-        raise RuntimeError("AI screening is locked.")
-
-    if not api_ready:
-        raise RuntimeError("API key is unavailable.")
-
-    client = OpenAI(
-        api_key=st.secrets["OPENAI_API_KEY"]
-    )
-
-    prompt = f"""
-You are a systematic review screening assistant
-specialising in dermatology research.
-
-Assess the study using ONLY the supplied information.
-
-INCLUSION CRITERIA:
-{inclusion}
-
-EXCLUSION CRITERIA:
-{exclusion}
-
-TITLE:
-{title}
-
-ABSTRACT:
-{abstract}
-
-RULES:
-
-1. Never invent study information.
-2. Recommend Include, Exclude, or Maybe.
-3. Use Maybe if eligibility is uncertain.
-4. Explain the inclusion criteria assessment.
-5. Explain the exclusion criteria assessment.
-6. Quote relevant evidence from the abstract.
-7. Identify missing information.
-8. Human reviewers make final decisions.
-
-Return valid JSON with these fields:
-
-{{
-    "decision": "Include, Exclude, or Maybe",
-    "reason": "Explanation",
-    "inclusion_assessment": "Assessment",
-    "exclusion_assessment": "Assessment",
-    "evidence": "Supporting abstract text",
-    "missing_information": "Missing details",
-    "uncertainty": "Low, Moderate, or High"
-}}
-"""
-
-    response = client.responses.create(
-        model=OPENAI_MODEL,
-        input=prompt,
-        text={
-            "format": {
-                "type": "json_object"
-            }
-        },
-        max_output_tokens=900,
-        store=False
-    )
-
-    result = json.loads(response.output_text)
-
-    valid_decisions = [
-        "Include",
-        "Exclude",
-        "Maybe"
-    ]
-
-    if result.get("decision") not in valid_decisions:
-
-        result["decision"] = "Maybe"
-
-    return result
-
-
-# =====================================================
-# 6. SCREENING WORKSPACE
+# 5. SCREENING WORKSPACE
 # =====================================================
 
 st.divider()
@@ -366,7 +256,7 @@ else:
     # -----------------------------------------------
 
     fingerprints = studies.apply(
-        lambda row: get_fingerprint(
+        lambda row: create_fingerprint(
             row["Title"],
             row["Abstract"]
         ),
@@ -380,145 +270,21 @@ else:
     if duplicate_count > 0:
 
         st.warning(
-            f"{duplicate_count} potential duplicate records found. "
-            "Please verify manually."
+            f"{duplicate_count} potential exact duplicate "
+            "records detected. Verify them manually."
         )
 
     else:
 
-        st.success("No exact duplicate records detected.")
+        st.success(
+            "No exact duplicate records detected."
+        )
 
     # -----------------------------------------------
-    # AI SCREENING BUTTON
+    # HUMAN REVIEW TABLE
     # -----------------------------------------------
 
-    st.subheader("AI Screening Controls")
-
-    can_run = (
-        AI_BILLING_ENABLED
-        and api_ready
-        and bool(inclusion.strip())
-        and bool(exclusion.strip())
-    )
-
-    if st.button(
-        "🧠 Run AI Screening",
-        type="primary",
-        disabled=not can_run
-    ):
-
-        progress = st.progress(0)
-
-        status = st.empty()
-
-        for index, row in studies.iterrows():
-
-            study_id = str(row["Study_ID"])
-
-            status.write(
-                f"Screening study {index + 1} "
-                f"of {total_studies}"
-            )
-
-            try:
-
-                result = screen_abstract(
-                    str(row["Title"]),
-                    str(row["Abstract"]),
-                    inclusion,
-                    exclusion
-                )
-
-                st.session_state.ai_results[
-                    study_id
-                ] = result
-
-            except Exception as error:
-
-                st.error(
-                    f"Error screening {study_id}: {error}"
-                )
-
-                break
-
-            progress.progress(
-                (index + 1) / total_studies
-            )
-
-        status.success("Screening process finished.")
-
-    # -----------------------------------------------
-    # AI RESULTS
-    # -----------------------------------------------
-
-    if st.session_state.ai_results:
-
-        st.subheader("AI Screening Recommendations")
-
-        for study_id, result in (
-            st.session_state.ai_results.items()
-        ):
-
-            matching = studies[
-                studies["Study_ID"] == study_id
-            ]
-
-            if matching.empty:
-                continue
-
-            title = matching.iloc[0]["Title"]
-
-            with st.expander(
-                f"{study_id} - {title}"
-            ):
-
-                st.write(
-                    "**AI Recommendation:**",
-                    result.get("decision", "Maybe")
-                )
-
-                st.write(
-                    "**Reason:**",
-                    result.get("reason", "")
-                )
-
-                st.write(
-                    "**Inclusion Assessment:**",
-                    result.get("inclusion_assessment", "")
-                )
-
-                st.write(
-                    "**Exclusion Assessment:**",
-                    result.get("exclusion_assessment", "")
-                )
-
-                st.write(
-                    "**Evidence:**",
-                    result.get("evidence", "")
-                )
-
-                st.write(
-                    "**Missing Information:**",
-                    result.get("missing_information", "")
-                )
-
-                st.write(
-                    "**Uncertainty:**",
-                    result.get("uncertainty", "High")
-                )
-
-                st.caption(
-                    "AI recommendation only. "
-                    "Human verification is mandatory."
-                )
-
-    # =================================================
-    # 7. HUMAN REVIEW
-    # =================================================
-
-    st.divider()
-
-    st.header("5. Human Review and Final Decisions")
+    st.subheader("Human Review and Final Decisions")
 
     review_rows = []
 
@@ -526,16 +292,11 @@ else:
 
         study_id = str(row["Study_ID"])
 
-        result = st.session_state.ai_results.get(
-            study_id,
-            {}
-        )
-
-        saved_review = st.session_state.review_data.get(
+        saved = st.session_state.review_data.get(
             study_id,
             {
-                "Decision": row.get("Decision", "Pending"),
-                "Reason": row.get("Reason", "")
+                "Decision": "Pending",
+                "Reason": ""
             }
         )
 
@@ -547,30 +308,17 @@ else:
 
             "Abstract": row["Abstract"],
 
-            "AI Recommendation": result.get(
-                "decision",
-                "Not screened"
-            ),
+            "AI Recommendation": "Not available",
 
-            "AI Reason": result.get(
-                "reason",
-                ""
-            ),
+            "Human Decision": saved["Decision"],
 
-            "Uncertainty": result.get(
-                "uncertainty",
-                ""
-            ),
-
-            "Decision": saved_review["Decision"],
-
-            "Reason": saved_review["Reason"]
+            "Reviewer Reason": saved["Reason"]
 
         })
 
     review_df = pd.DataFrame(review_rows)
 
-    edited = st.data_editor(
+    edited_df = st.data_editor(
         review_df,
         use_container_width=True,
         num_rows="fixed",
@@ -578,14 +326,12 @@ else:
             "Study_ID",
             "Title",
             "Abstract",
-            "AI Recommendation",
-            "AI Reason",
-            "Uncertainty"
+            "AI Recommendation"
         ],
         column_config={
 
-            "Decision": st.column_config.SelectboxColumn(
-                "Human Final Decision",
+            "Human Decision": st.column_config.SelectboxColumn(
+                "Human Decision",
                 options=[
                     "Pending",
                     "Include",
@@ -595,45 +341,496 @@ else:
                 required=True
             ),
 
-            "Reason": st.column_config.TextColumn(
+            "Reviewer Reason": st.column_config.TextColumn(
                 "Reviewer Reason"
             )
 
         }
     )
 
-    # Save reviewer decisions in session state
+    # -----------------------------------------------
+    # SAVE HUMAN REVIEW DECISIONS
+    # -----------------------------------------------
 
-    for _, row in edited.iterrows():
+    for _, row in edited_df.iterrows():
 
         study_id = str(row["Study_ID"])
 
         st.session_state.review_data[study_id] = {
 
-            "Decision": row["Decision"],
+            "Decision": row["Human Decision"],
 
-            "Reason": row["Reason"]
+            "Reason": row["Reviewer Reason"]
 
         }
 
-    # =================================================
-    # 8. EXPORT RESULTS
-    # =================================================
+    # -----------------------------------------------
+    # REVIEW PROGRESS
+    # -----------------------------------------------
 
-    st.divider()
-
-    st.header("6. Export Screening Results")
-
-    csv_data = edited.to_csv(
-        index=False
-    ).encode("utf-8")
-
-    st.download_button(
-        label="⬇️ Download Screening Results",
-        data=csv_data,
-        file_name="DERMA_RESEARCH_AI_results.csv",
-        mime="text/csv"
+    completed = sum(
+        1
+        for value in st.session_state.review_data.values()
+        if value["Decision"] != "Pending"
     )
+
+    st.metric(
+        "Studies reviewed",
+        f"{completed}/{total_studies}"
+    )
+
+
+# =====================================================
+# 6. VALIDATION MODULE
+# =====================================================
+
+st.divider()
+
+st.header("5. Research Validation Module")
+
+st.markdown(
+    """
+    Compare independently adjudicated human decisions
+    against actual AI screening recommendations.
+    
+    Required CSV columns:
+
+    - Study_ID
+    - Human_Decision
+    - AI_Decision
+    """
+)
+
+st.warning(
+    "Use genuine, independently labelled validation data. "
+    "Do not enter invented AI predictions as research results."
+)
+
+
+# =====================================================
+# VALIDATION TEMPLATE DOWNLOAD
+# =====================================================
+
+template_df = pd.DataFrame({
+
+    "Study_ID": ["S001", "S002", "S003"],
+
+    "Human_Decision": [
+        "Include",
+        "Exclude",
+        "Maybe"
+    ],
+
+    "AI_Decision": [
+        "Include",
+        "Exclude",
+        "Maybe"
+    ]
+
+})
+
+template_csv = template_df.to_csv(
+    index=False
+).encode("utf-8")
+
+st.download_button(
+    "Download Validation CSV Template",
+    data=template_csv,
+    file_name="validation_template.csv",
+    mime="text/csv"
+)
+
+
+# =====================================================
+# VALIDATION DATA UPLOAD
+# =====================================================
+
+validation_file = st.file_uploader(
+    "Upload your validation dataset",
+    type=["csv"],
+    key="validation_upload"
+)
+
+if validation_file is not None:
+
+    try:
+
+        validation_df = pd.read_csv(validation_file)
+
+        validation_df.columns = (
+            validation_df.columns.str.strip()
+        )
+
+        required_columns = [
+            "Study_ID",
+            "Human_Decision",
+            "AI_Decision"
+        ]
+
+        missing_columns = [
+            column
+            for column in required_columns
+            if column not in validation_df.columns
+        ]
+
+        if missing_columns:
+
+            st.error(
+                "Missing columns: "
+                + ", ".join(missing_columns)
+            )
+
+        elif validation_df.empty:
+
+            st.error("The validation file is empty.")
+
+        else:
+
+            validation_df = validation_df[
+                required_columns
+            ].copy()
+
+            # ---------------------------------------
+            # VALIDATE ROWS
+            # ---------------------------------------
+
+            validation_df = validation_df.dropna()
+
+            for column in [
+                "Study_ID",
+                "Human_Decision",
+                "AI_Decision"
+            ]:
+
+                validation_df[column] = (
+                    validation_df[column]
+                    .astype(str)
+                    .str.strip()
+                )
+
+            validation_df["Human_Decision"] = (
+                validation_df["Human_Decision"].str.title()
+            )
+
+            validation_df["AI_Decision"] = (
+                validation_df["AI_Decision"].str.title()
+            )
+
+            valid_rows = (
+
+                validation_df["Human_Decision"].isin(DECISIONS)
+
+                & validation_df["AI_Decision"].isin(DECISIONS)
+
+                & (validation_df["Study_ID"] != "")
+
+            )
+
+            invalid_count = int(
+                (~valid_rows).sum()
+            )
+
+            validation_df = validation_df[
+                valid_rows
+            ].copy()
+
+            if invalid_count > 0:
+
+                st.warning(
+                    f"{invalid_count} invalid rows were excluded."
+                )
+
+            # ---------------------------------------
+            # DUPLICATE ID CHECK
+            # ---------------------------------------
+
+            if validation_df["Study_ID"].duplicated().any():
+
+                st.error(
+                    "Duplicate Study_ID values found. "
+                    "Please correct your validation CSV."
+                )
+
+            elif validation_df.empty:
+
+                st.error(
+                    "No valid validation records available."
+                )
+
+            else:
+
+                st.success(
+                    f"{len(validation_df)} valid records loaded."
+                )
+
+                st.subheader("Validation Dataset")
+
+                st.dataframe(
+                    validation_df,
+                    use_container_width=True
+                )
+
+                # ===================================
+                # CONFUSION MATRIX
+                # ===================================
+
+                st.subheader("Confusion Matrix")
+
+                matrix = pd.crosstab(
+                    validation_df["Human_Decision"],
+                    validation_df["AI_Decision"],
+                    rownames=["Human Reference"],
+                    colnames=["AI Prediction"]
+                ).reindex(
+                    index=DECISIONS,
+                    columns=DECISIONS,
+                    fill_value=0
+                )
+
+                st.dataframe(
+                    matrix,
+                    use_container_width=True
+                )
+
+                # ===================================
+                # ACCURACY AND COHEN'S KAPPA
+                # ===================================
+
+                st.subheader("Agreement Metrics")
+
+                total = len(validation_df)
+
+                agreement = int(
+                    (
+                        validation_df["Human_Decision"]
+                        == validation_df["AI_Decision"]
+                    ).sum()
+                )
+
+                accuracy = agreement / total
+
+                observed_agreement = accuracy
+
+                human_counts = (
+                    validation_df["Human_Decision"]
+                    .value_counts()
+                )
+
+                ai_counts = (
+                    validation_df["AI_Decision"]
+                    .value_counts()
+                )
+
+                expected_agreement = sum(
+
+                    (
+                        human_counts.get(label, 0)
+                        / total
+                    )
+                    *
+                    (
+                        ai_counts.get(label, 0)
+                        / total
+                    )
+
+                    for label in DECISIONS
+
+                )
+
+                if expected_agreement == 1:
+
+                    kappa = None
+
+                else:
+
+                    kappa = (
+                        observed_agreement
+                        - expected_agreement
+                    ) / (
+                        1 - expected_agreement
+                    )
+
+                col1, col2, col3 = st.columns(3)
+
+                col1.metric(
+                    "Overall Accuracy",
+                    f"{accuracy * 100:.1f}%"
+                )
+
+                col2.metric(
+                    "Exact Agreement",
+                    f"{agreement}/{total}"
+                )
+
+                col3.metric(
+                    "Cohen's Kappa",
+                    (
+                        "Not estimable"
+                        if kappa is None
+                        else f"{kappa:.3f}"
+                    )
+                )
+
+                # ===================================
+                # BINARY SCREENING METRICS
+                # ===================================
+
+                st.divider()
+
+                st.subheader(
+                    "Binary Screening Performance"
+                )
+
+                st.caption(
+                    "Include is treated as positive and Exclude "
+                    "as negative. Records containing Maybe in "
+                    "either decision are excluded from these "
+                    "binary calculations and counted separately."
+                )
+
+                binary_df = validation_df[
+
+                    validation_df["Human_Decision"].isin(
+                        ["Include", "Exclude"]
+                    )
+
+                    &
+
+                    validation_df["AI_Decision"].isin(
+                        ["Include", "Exclude"]
+                    )
+
+                ].copy()
+
+                excluded_maybe = (
+                    total - len(binary_df)
+                )
+
+                if binary_df.empty:
+
+                    st.info(
+                        "No definite Include/Exclude pairs "
+                        "available for binary analysis."
+                    )
+
+                else:
+
+                    tp = int(
+                        (
+                            (binary_df["Human_Decision"] == "Include")
+                            &
+                            (binary_df["AI_Decision"] == "Include")
+                        ).sum()
+                    )
+
+                    tn = int(
+                        (
+                            (binary_df["Human_Decision"] == "Exclude")
+                            &
+                            (binary_df["AI_Decision"] == "Exclude")
+                        ).sum()
+                    )
+
+                    fp = int(
+                        (
+                            (binary_df["Human_Decision"] == "Exclude")
+                            &
+                            (binary_df["AI_Decision"] == "Include")
+                        ).sum()
+                    )
+
+                    fn = int(
+                        (
+                            (binary_df["Human_Decision"] == "Include")
+                            &
+                            (binary_df["AI_Decision"] == "Exclude")
+                        ).sum()
+                    )
+
+                    sensitivity = (
+                        tp / (tp + fn)
+                        if (tp + fn) > 0
+                        else None
+                    )
+
+                    specificity = (
+                        tn / (tn + fp)
+                        if (tn + fp) > 0
+                        else None
+                    )
+
+                    precision = (
+                        tp / (tp + fp)
+                        if (tp + fp) > 0
+                        else None
+                    )
+
+                    col1, col2, col3 = st.columns(3)
+
+                    col1.metric(
+                        "Sensitivity",
+                        (
+                            "Not estimable"
+                            if sensitivity is None
+                            else f"{sensitivity * 100:.1f}%"
+                        )
+                    )
+
+                    col2.metric(
+                        "Specificity",
+                        (
+                            "Not estimable"
+                            if specificity is None
+                            else f"{specificity * 100:.1f}%"
+                        )
+                    )
+
+                    col3.metric(
+                        "Precision",
+                        (
+                            "Not estimable"
+                            if precision is None
+                            else f"{precision * 100:.1f}%"
+                        )
+                    )
+
+                    st.write(
+                        f"True Positives: {tp} | "
+                        f"True Negatives: {tn} | "
+                        f"False Positives: {fp} | "
+                        f"False Negatives: {fn}"
+                    )
+
+                    st.write(
+                        f"Records excluded from binary "
+                        f"analysis due to Maybe decisions: "
+                        f"{excluded_maybe}"
+                    )
+
+                # ===================================
+                # EXPORT VALIDATION DATA
+                # ===================================
+
+                st.divider()
+
+                st.subheader("Export Validation Results")
+
+                output_csv = validation_df.to_csv(
+                    index=False
+                ).encode("utf-8")
+
+                st.download_button(
+                    "Download Validation Results",
+                    data=output_csv,
+                    file_name="derma_validation_results.csv",
+                    mime="text/csv"
+                )
+
+    except Exception as error:
+
+        st.error(
+            f"Validation analysis failed: {error}"
+        )
 
 
 # =====================================================
@@ -643,7 +840,7 @@ else:
 st.divider()
 
 st.caption(
-    "DERMA-RESEARCH AI | Version 0.4 | "
-    "Research decision-support prototype | "
+    "DERMA-RESEARCH AI | V0.5 | "
+    "Research validation prototype | "
     "Human verification required"
 )
